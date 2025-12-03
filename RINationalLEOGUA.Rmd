@@ -1,0 +1,1273 @@
+---
+title: "RI.GT"
+author: "Peyton Perduyn"
+date: "2025-02-25"
+output: html_document
+---
+
+```{r data prep}
+library(lavaan)
+library(lme4)
+library(dplyr)
+library(readr)
+library(psych)
+library(rlang)
+library(stringr)
+library(Hmisc)
+library(ggplot2)
+library(broom.mixed)  
+
+clean_ids <- function(df) {
+  df %>%
+    mutate(
+      LEAID = str_pad(as.character(LEAID), width = 7, pad = "0"),  # <-- changed to 7
+      SCHID = str_pad(as.character(SCHID), width = 5, pad = "0"),  # <-- SCHID is 5 digits in NCES
+      COMBOKEY = ifelse(is.na(COMBOKEY) | COMBOKEY == "",
+                        paste0(LEAID, SCHID),
+                        str_pad(as.character(COMBOKEY), width = 12, pad = "0"))
+    )
+}
+
+NaN_data <- function(df) {
+  df %>%
+    mutate(across(
+      everything(),
+      ~ ifelse(suppressWarnings(as.numeric(as.character(.))) %in% -20:-1, NA, .)
+    ))
+}
+
+gt <- read.csv("C:/Users/peyto/OneDrive/Desktop/School Work/Doctoral Progam/Research/Datasets/Civil Rights Dataset/20-21 crdc data UNALTERED/CRDC/School/Gifted and Talented.csv", stringsAsFactors = FALSE) %>%
+  select(COMBOKEY, LEAID, SCHID, SCH_NAME, LEA_STATE, LEA_STATE_NAME,
+         SCH_GTENR_HI_M, SCH_GTENR_HI_F, SCH_GTENR_AM_M, SCH_GTENR_AM_F,
+         SCH_GTENR_AS_M, SCH_GTENR_AS_F, SCH_GTENR_HP_M, SCH_GTENR_HP_F,
+         SCH_GTENR_BL_M, SCH_GTENR_BL_F, SCH_GTENR_WH_M, SCH_GTENR_WH_F,
+         SCH_GTENR_TR_M, SCH_GTENR_TR_F, TOT_GTENR_M, TOT_GTENR_F,
+         SCH_GTENR_LEP_M, SCH_GTENR_LEP_F, SCH_GTENR_IDEA_M, SCH_GTENR_IDEA_F) %>%
+  clean_ids() %>%
+  NaN_data ()
+
+## Here I'm reading the csv AND creating dummy codes for grade level
+
+characteristics <- read.csv("C:/Users/peyto/OneDrive/Desktop/School Work/Doctoral Progam/Research/Datasets/Civil Rights Dataset/20-21 crdc data UNALTERED/CRDC/School/School Characteristics.csv", 
+                             stringsAsFactors = FALSE) %>%
+  clean_ids() %>%
+  NaN_data() %>%
+  mutate(across(starts_with("SCH_GRADE_"), ~ ifelse(trimws(.) == "Yes", 1, 0))) %>%
+  rowwise() %>%  # <<-- THIS is what was missing
+  mutate(
+    Elementary_sum = sum(c_across(c(SCH_GRADE_PS, SCH_GRADE_KG,
+                                    SCH_GRADE_G01, SCH_GRADE_G02, SCH_GRADE_G03,
+                                    SCH_GRADE_G04, SCH_GRADE_G05)), na.rm = TRUE),
+    Middle_sum = sum(c_across(c(SCH_GRADE_G06, SCH_GRADE_G07, SCH_GRADE_G08)), na.rm = TRUE),
+    High_sum = sum(c_across(c(SCH_GRADE_G09, SCH_GRADE_G10, SCH_GRADE_G11, SCH_GRADE_G12)), na.rm = TRUE)
+  ) %>%
+  ungroup() %>%
+  mutate(
+    Elementary = ifelse(Elementary_sum > 0, 1, 0),
+    Middle     = ifelse(Elementary == 0 & Middle_sum > 0, 1, 0),
+    High       = ifelse(Elementary == 0 & Middle == 0 & High_sum > 0, 1, 0),
+    MultiGrade = ifelse(Elementary + Middle + High == 0, 1, 0)
+  ) %>%
+  select(COMBOKEY, LEAID, SCHID, MultiGrade, Elementary, Middle, High)
+
+
+
+
+support <- read.csv("C:/Users/peyto/OneDrive/Desktop/School Work/Doctoral Progam/Research/Datasets/Civil Rights Dataset/20-21 crdc data UNALTERED/CRDC/School/School Support.csv", stringsAsFactors = FALSE) %>%
+  select(COMBOKEY, LEAID, SCHID, SCH_FTETEACH_TOT, SCH_FTETEACH_CERT, SCH_FTETEACH_NOTCERT,
+         SCH_FTECOUNSELORS, SCH_FTESECURITY_LEO, SCH_FTESECURITY_GUA) %>%
+  clean_ids() %>%
+  NaN_data ()
+
+enroll <- read.csv("C:/Users/peyto/OneDrive/Desktop/School Work/Doctoral Progam/Research/Datasets/Civil Rights Dataset/20-21 crdc data UNALTERED/CRDC/School/Enrollment.csv", stringsAsFactors = FALSE) %>%
+  select(COMBOKEY, LEAID, SCHID, SCH_ENR_HI_M, SCH_ENR_HI_F, SCH_ENR_AM_M, SCH_ENR_AM_F,
+         SCH_ENR_AS_M, SCH_ENR_AS_F, SCH_ENR_HP_M, SCH_ENR_HP_F,
+         SCH_ENR_BL_M, SCH_ENR_BL_F, SCH_ENR_WH_M, SCH_ENR_WH_F,
+         SCH_ENR_TR_M, SCH_ENR_TR_F, TOT_ENR_M, TOT_ENR_F) %>%
+  clean_ids() %>%
+  NaN_data ()
+
+discipline <- read.csv("C:/Users/peyto/OneDrive/Desktop/School Work/Doctoral Progam/Research/Datasets/Civil Rights Dataset/20-21 crdc data UNALTERED/CRDC/School/Referrals and Arrests.csv", stringsAsFactors = FALSE) %>%
+  select(COMBOKEY, LEAID, SCHID,
+         starts_with("SCH_DISCWODIS_REF"), starts_with("TOT_DISCWODIS_REF"),
+         starts_with("SCH_DISCWODIS_ARR"), starts_with("TOT_DISCWODIS_ARR")) %>%
+  clean_ids() %>%
+  NaN_data ()
+
+districts <- read.csv("C:/Users/peyto/Downloads/School_District_Characteristics_2020-21.csv", stringsAsFactors = FALSE) %>%
+  mutate(LEAID = str_pad(as.character(LEAID), width = 7, pad = "0")) %>%
+  select(LEAID, Rural, Township, Suburban, Urban)
+
+master <- gt %>%
+  left_join(characteristics, by = "COMBOKEY") %>%
+  left_join(support, by = "COMBOKEY") %>%
+  left_join(enroll, by = "COMBOKEY") %>%
+  left_join(discipline, by = "COMBOKEY") %>%
+  left_join(districts, by = "LEAID") 
+
+poverty <- read.csv("C:/Users/peyto/Downloads/School_Neighborhood_Poverty_Estimates.csv", stringsAsFactors = FALSE) %>%
+  select(NCESSCH, IPR_EST, IPR_SE) %>%
+  rename(INCOMETOPOVERTYEST = IPR_EST) %>%
+  mutate(
+    NCESSCH = str_pad(as.character(NCESSCH), width = 12, pad = "0")
+  )
+
+crosswalk <- read.csv("C:/Users/peyto/Downloads/ccd_sch_129_2021_w_1a_080621.csv", stringsAsFactors = FALSE) %>%
+  mutate(
+    NCESSCH = str_pad(as.character(NCESSCH), width = 12, pad = "0"),
+    LEAID = str_pad(as.character(LEAID), width = 7, pad = "0"),
+    SCHID = str_pad(as.character(SCHID), width = 5, pad = "0")
+  )
+
+NCESdata <- poverty %>%
+  left_join(crosswalk, by = "NCESSCH") %>%
+  mutate(
+    LEAID = str_pad(as.character(LEAID), width = 7, pad = "0"),
+    SCHID = str_sub(SCHID, -5),  # get last 5 digits of SCHID
+    SCHID = str_pad(SCHID, width = 5, pad = "0")  # ensure padded
+  ) %>%
+  select(LEAID, SCHID, INCOMETOPOVERTYEST, IPR_SE, NCESSCH)
+
+
+NCESdata <- NCESdata %>%
+  select(LEAID, SCHID, INCOMETOPOVERTYEST, IPR_SE, NCESSCH)
+
+master <- master %>%
+  mutate(
+    LEAID = str_pad(as.character(LEAID), width = 7, pad = "0"),
+    SCHID = str_pad(as.character(SCHID), width = 5, pad = "0")
+  )
+
+
+master <- master %>%
+  left_join(NCESdata, by = c("LEAID", "SCHID"))
+
+## ______________________________________________________________ ##
+
+# Identify character or factor columns that *can* be converted to numeric
+cols_maybe_numeric <- master %>%
+  select(where(~ is.character(.) | is.factor(.))) %>%
+  select(where(~ all(grepl("^-?\\d+(\\.\\d+)?$", as.character(.)), na.rm = TRUE))) %>%
+  names()
+cols_maybe_numeric
+
+# Safely convert only those columns
+master_cleaned <- master %>%
+  mutate(across(all_of(cols_maybe_numeric), ~as.numeric(as.character(.)))) %>%
+  mutate(across(where(is.numeric), ~ifelse(. %in% c(-6, -7, -8, -9, -10, -11), NA, .)))
+
+data_filtered_multi <- master_cleaned %>%
+  filter(
+    !is.na(SCH_GTENR_BL_M),        
+    TOT_ENR_M + TOT_ENR_F > 0,     
+    TOT_GTENR_M + TOT_GTENR_F > 0,
+    !is.na(SCH_FTETEACH_TOT)       
+  ) %>%
+  mutate(
+    TOTAL_ENR = TOT_ENR_M + TOT_ENR_F,
+    BLACK_ENR = SCH_ENR_BL_M + SCH_ENR_BL_F,
+    TOTAL_GT = TOT_GTENR_M + TOT_GTENR_F,
+    BLACK_GT = SCH_GTENR_BL_M + SCH_GTENR_BL_F,
+    PERBLKENR = BLACK_ENR / TOTAL_ENR,
+    PERBLKGT = BLACK_GT / TOTAL_GT,
+    RI_BLK = ifelse(PERBLKENR > 0, PERBLKGT / PERBLKENR, NA),
+    BLACK_ARRESTS = SCH_DISCWODIS_ARR_BL_M + SCH_DISCWODIS_ARR_BL_F,
+    HISP_ENR = SCH_ENR_HI_M + SCH_ENR_HI_F,
+    HISP_GT = SCH_GTENR_HI_F + SCH_GTENR_HI_M,
+    PERHISPENR = HISP_ENR / TOTAL_ENR,
+    PERHISPGT = HISP_GT / TOTAL_GT,
+    RI_HISP = ifelse(PERHISPENR > 0, PERHISPGT / PERHISPENR, NA),
+    HISP_ARRESTS = SCH_DISCWODIS_ARR_HI_M + SCH_DISCWODIS_ARR_HI_F
+  )
+
+data_filtered_multi <- data_filtered_multi %>%
+  mutate(
+    RI_BLK_z = (RI_BLK - mean(RI_BLK, na.rm = TRUE)) / sd(RI_BLK, na.rm = TRUE),
+    RI_HISP_z = (RI_HISP - mean(RI_HISP, na.rm = T)) / sd(RI_HISP, na.rm = T),
+    GUA_z = (SCH_FTESECURITY_GUA - mean(SCH_FTESECURITY_GUA, na.rm = TRUE)) / sd(SCH_FTESECURITY_GUA, na.rm = TRUE),
+    PIR_z = (INCOMETOPOVERTYEST - mean(INCOMETOPOVERTYEST, na.rm = TRUE)) / sd(INCOMETOPOVERTYEST, na.rm = TRUE),
+    FTE_z = (SCH_FTETEACH_TOT - mean(SCH_FTETEACH_TOT, na.rm = TRUE)) / sd(SCH_FTETEACH_TOT, na.rm = TRUE),
+    PERBLKENR_z = (PERBLKENR - mean(PERBLKENR, na.rm = TRUE)) / sd(PERBLKENR, na.rm = TRUE),
+    PERHISP_z = (PERHISPENR - mean(PERHISPENR, na.rm = T)) / sd(PERHISPENR, na.rm = T),
+    LEO_z = (SCH_FTESECURITY_LEO - mean(SCH_FTESECURITY_LEO, na.rm = TRUE)) / sd(SCH_FTESECURITY_LEO, na.rm = TRUE),
+    blk_arr_z = (BLACK_ARRESTS - mean(BLACK_ARRESTS, na.rm = TRUE)) / sd(BLACK_ARRESTS, na.rm = TRUE),
+    ENR_z = (TOTAL_ENR - mean(TOTAL_ENR, na.rm = T)) / sd(TOTAL_ENR, na.rm = T),
+    Teach_to_Student = (SCH_FTETEACH_TOT / TOTAL_ENR),
+    Teach_to_Student_z = (Teach_to_Student - mean(Teach_to_Student, na.rm = T)) / sd(Teach_to_Student, na.rm = T)
+  )
+
+
+options(scipen = 999)
+
+dat <- data_filtered_multi
+
+datBlack <- dat %>%
+  filter(
+    !is.na(SCH_GTENR_BL_M),
+    SCH_GTENR_BL_M != -9,
+    Teach_to_Student <= 3
+  )
+
+datWhite <- dat %>%
+  filter(
+    !is.na(SCH_GTENR_WH_M),
+    SCH_GTENR_WH_M != -9,
+    Teach_to_Student <= 3
+  )
+
+print(colnames(datWhite))
+
+datHisp <- dat %>%
+  filter(
+    !is.na(SCH_GTENR_HI_M),
+    SCH_GTENR_HI_M != -9,
+    Teach_to_Student <= 3
+  )
+
+datHisp <- datHisp %>%
+  mutate(
+    hisp_arr_z = (HISP_ARRESTS - mean(HISP_ARRESTS, na.rm = TRUE)) / sd(HISP_ARRESTS, na.rm = TRUE)
+  )
+
+
+model_vars_black <- c("RI_BLK_z", "GUA_z", "PIR_z", "FTE_z", "PERBLKENR_z", "LEO_z", "blk_arr_z", "Rural", "Township", "Suburban", "LEAID", "High", "Middle", "Elementary", "MultiGrade"
+                )
+missing_summary <- sapply(datBlack[, model_vars_black], function(x) sum(is.na(x)))
+print(colnames(datBlack))
+nrow(datBlack)
+colSums(is.na(datBlack[, model_vars_black]))
+sum(complete.cases(dat[, model_vars_black]))
+
+
+model_vars_hisp <- c("RI_HISP_z", "GUA_z", "PIR_z", "FTE_z", "LEO_z", "PERHISP_z", "hisp_arr_z", "HISP_ARRESTS","Rural", "Township", "Suburban", "LEAID", "High", "Middle", "Elementary", "MultiGrade"
+                )
+
+missing_summary <- sapply(datHisp[, model_vars_hisp], function(x) sum(is.na(x)))
+print(colnames(datHisp))
+nrow(datHisp)
+colSums(is.na(datHisp[, model_vars_hisp]))
+sum(complete.cases(datHisp[, model_vars_hisp]))
+
+```
+
+```{r assumptions}
+
+
+library(performance)
+library(car)
+library(DHARMa)
+library(see)
+library(lattice)
+# 1. Check model diagnostics (incl. collinearity, residuals, homoscedasticity)
+check_model(Blk_unstd_final)  # graphical checks
+
+# 2. Check multicollinearity
+check_collinearity(Blk_unstd_final)  # VIFs
+
+# 3. Simulate residuals using DHARMa
+sim_res <- simulateResiduals(Blk_unstd_final)
+
+# 4. Plot simulated residuals (includes QQ, uniformity, dispersion)
+plot(sim_res)
+
+# 5. Individual tests
+testUniformity(sim_res)         # tests if residuals are uniformly distributed
+testDispersion(sim_res)         # overdispersion
+testOutliers(sim_res)           # outlier rate
+
+
+# Report how many participants had significant autocorrelation
+sig_auto <- sapply(auto_results, function(x) x$p.value < 0.05)
+cat("✅ Participants with significant autocorrelation:", sum(sig_auto), "out of", length(sig_auto), "\n")
+
+qqnorm(resid(Blk_unstd_final))
+qqline(resid(Blk_unstd_final))
+plot(Blk_unstd_final)
+
+
+qqnorm(ranef(Blk_unstd_final_RS)$LEAID[,1])
+qqline(ranef(Blk_unstd_final_RS)$LEAID[,1])
+```
+### Filters LEAs with one campus skip for now
+
+data_filtered <- master_cleaned %>%
+  group_by(LEAID) %>%
+  filter(n() > 1) %>%
+  ungroup()
+
+```{r Export csv-- skip unless u want to download the merged dataset}
+
+# Define the path
+output_path <- "C:/Users/peyto/Downloads/NationalRI.csv"
+
+# Write the data to CSV
+write.csv(dat, file = output_path, row.names = FALSE)
+
+# Optional: confirmation message
+cat("File saved to:", output_path)
+
+```
+
+
+
+```{r RI Weights}
+
+threshold <- 1.0 
+lambda <- 3     
+
+datBlack <- datBlack %>%
+  mutate(
+    RI_weight = ifelse(RI_BLK > threshold, exp(-lambda * (RI_BLK - threshold)), 1)
+  )
+
+library(ggplot2)
+ggplot(datBlack, aes(x = RI_BLK, y = RI_weight)) +
+  geom_line() +
+  labs(title = "Exponential Decay Weighting", x = "RI_BLK", y = "Weight") +
+  scale_x_continuous(limits = c(0, 5), breaks = seq(0, 5, by = 0.5)) +
+  theme_minimal()
+
+datWhite <- datWhite %>%
+  mutate(
+    RI_WHT = ((SCH_GTENR_WH_F + SCH_GTENR_WH_M)/(SCH_ENR_WH_F + SCH_ENR_WH_M)),
+    RI_weight = ifelse(RI_WHT > threshold, exp(-lambda * (RI_WHT - threshold)), 1),
+    WHITE_ARRESTS = SCH_DISCWODIS_ARR_WH_M + SCH_DISCWODIS_ARR_WH_F,
+    PERWHTENR = (SCH_ENR_WH_F + SCH_ENR_WH_M) / TOTAL_ENR
+  )
+
+print(colnames(datWhite))
+
+threshold <- 1.0 
+lambda <- 3     
+
+datHisp <- datHisp %>%
+  mutate(
+    RI_weight = ifelse(RI_HISP > threshold, exp(-lambda * (RI_HISP - threshold)), 1)
+  )
+
+library(ggplot2)
+ggplot(datHisp, aes(x = RI_HISP, y = RI_weight)) +
+  geom_line() +
+  labs(title = "Exponential Decay Weighting", x = "RI_HISP", y = "Weight") +
+  scale_x_continuous(limits = c(0, 5), breaks = seq(0, 5, by = 0.5)) +
+  theme_minimal()
+```
+
+```{r descriptive statistics}
+
+complete_cases <- datBlack %>%
+  select(RI_BLK, SCH_FTESECURITY_GUA, INCOMETOPOVERTYEST, Teach_to_Student, 
+         PERBLKENR, BLACK_ARRESTS ,Rural, Township, Suburban, Urban, COMBOKEY, LEAID,
+         High, Middle, Elementary, MultiGrade)
+
+vars_complete <- complete_cases %>%
+  filter(complete.cases(.))
+
+vars_desc <- psych::describe(datBlack_common)
+vars_desc[, c("n", "mean", "sd", "min", "max")]
+
+vars_desc <- psych::describe(datHispanic_common)
+vars_desc[, c("n", "mean", "sd", "min", "max")]
+
+
+
+complete_cases <- datHisp %>%
+  select(RI_HISP, SCH_FTESECURITY_GUA, INCOMETOPOVERTYEST, Teach_to_Student, 
+         PERHISPENR, HISP_ARRESTS ,Rural, Township, Suburban, Urban, COMBOKEY, LEAID,
+         High, Middle, Elementary, MultiGrade)
+
+vars_complete <- complete_cases %>%
+  filter(complete.cases(.))
+
+vars_desc <- psych::describe(vars_complete)
+vars_desc[, c("n", "mean", "sd", "min", "max")]
+
+# Count unique LEAID and COMBOKEY in complete cases
+n_leaid <- n_distinct(vars_complete$LEAID)
+n_combokey <- n_distinct(vars_complete$COMBOKEY)
+
+# Print results
+cat("Unique LEAID:", n_leaid, "\n")
+cat("Unique COMBOKEY:", n_combokey, "\n")
+
+
+print(colnames(dat))
+
+## Weighted Descriptive Statistics
+
+weighted_summary <- function(var, weight) {
+  data.frame(
+    n = sum(!is.na(var)),
+    mean = wtd.mean(var, weights = weight, na.rm = TRUE),
+    sd = sqrt(wtd.var(var, weights = weight, na.rm = TRUE)),
+    min = min(var, na.rm = TRUE),
+    max = max(var, na.rm = TRUE)
+  )
+}
+
+# Apply this across the variables of interest
+vars <- dat %>%
+  select(RI_BLK, SCH_FTESECURITY_GUA, INCOMETOPOVERTYEST, SCH_FTETEACH_TOT, 
+         PERBLKENR, Rural, Township, Suburban)
+
+# Get weighted stats
+weighted_stats <- lapply(vars, function(x) weighted_summary(x, dat$RI_weight))
+weighted_df <- do.call(rbind, weighted_stats)
+rownames(weighted_df) <- colnames(vars)
+
+print(weighted_df)
+
+
+
+# Identify the campus with highest value
+dat %>%
+  arrange(desc(RI_BLK)) %>%
+  select(SCH_NAME, RI_BLK) %>%
+  head(100)
+
+dat %>%
+  arrange(desc(Teach_to_Student)) %>%
+  select(SCH_NAME, Teach_to_Student) %>%
+  head(10)
+
+dat <- dat %>%
+  mutate(GUARD_z = (SCH_FTESECURITY_GUA - mean(SCH_FTESECURITY_GUA, na.rm = TRUE)) / 
+                      sd(SCH_FTESECURITY_GUA, na.rm = TRUE))
+
+missing_summary <- sapply(dat, function(x) sum(is.na(x)))
+missing_summary
+```
+
+
+```{r ICC}
+print(colnames(datBlack))
+### ICC 
+
+null_model1 <- lmer(RI_BLK ~ (1 | LEAID), data = datBlack, weights = RI_weight, REML = F)
+
+summary(null_model1)
+
+variance_components1 <- as.data.frame(VarCorr(null_model1))
+district_var1 <- variance_components1$vcov[1]   # Between-district variance
+residual_var1 <- attr(VarCorr(null_model1), "sc")^2  # Within-school residual variance
+
+icc_Blk <- district_var1 / (district_var1 + residual_var1)
+print(paste("Intra-class correlation (ICC) Black =", round(icc_Blk, 3)))
+
+cluster_sizes1 <- datBlack %>% group_by(LEAID) %>% summarise(n = n())
+avg_cluster_size1 <- mean(cluster_sizes1$n)
+
+design_effect1 <- 1 + (avg_cluster_size1 - 1) * icc_Blk
+
+cat("ICC Black:", round(icc_Blk, 3), "\n")
+cat("Average cluster size:", round(avg_cluster_size1, 2), "\n")
+cat("Design Effect Black:", round(design_effect1, 3), "\n")
+
+### ICC Hispanic
+
+null_model2 <- lmer(RI_HISP ~ 1 + (1 | LEAID), data = datHisp)
+
+summary(null_model2)
+
+variance_components2 <- as.data.frame(VarCorr(null_model2))
+district_var2 <- variance_components2$vcov[1]   # Between-district variance
+residual_var2 <- attr(VarCorr(null_model2), "sc")^2  # Within-school residual variance
+
+icc_hisp <- district_var2 / (district_var2 + residual_var2)
+print(paste("Intra-class correlation (ICC) Hispanic =", round(icc_hisp, 3)))
+
+cluster_sizes2 <- datHisp %>% group_by(LEAID) %>% summarise(n = n())
+avg_cluster_size2 <- mean(cluster_sizes2$n)
+
+design_effect2 <- 1 + (avg_cluster_size2 - 1) * icc_hisp
+
+cat("ICC Hispanic:", round(icc_hisp, 3), "\n")
+cat("Average cluster size:", round(avg_cluster_size2, 2), "\n")
+cat("Design Effect Hispanic:", round(design_effect2, 3), "\n")
+```
+
+```{r unique LEAID}
+# Count unique LEAID levels
+length(unique(data$LEAID))
+
+print(colnames(dat))
+
+unique_leaid_count <- length(unique(dat$LEAID))
+cat("Total number of unique LEAID:", unique_leaid_count, "\n")
+unique_SCHOOL_count <- length(unique(dat$LEASCHID))
+cat("Total number of unique SCHOOL:", unique_SCHOOL_count, "\n")
+
+
+# Check for missing values in all relevant variables
+cols_of_interest <- c("RI_BLK", "SCH_FTESECURITY_LEO", "SCH_FTESECURITY_GUA", 
+                      "BLACK_ARRESTS", "PERBLKENR", "INCOMETOPOVERTYEST", 
+                      "Elementary", "Middle", "High", "LEAID")
+
+model_vars <- c("RI_BLK_z", "GUA_z", "PIR_z", "FTE_z", "PERBLKENR_z", "LEO_z", "blk_arr_z", "RI_BLK", "SCH_FTESECURITY_LEO", "SCH_FTESECURITY_GUA", "BLACK_ARRESTS", "PERBLKENR", "INCOMETOPOVERTYEST", "Elementary", "Middle", "High", "Rural", "Township", "Suburban", "LEAID", "TOTAL_ENR", "Teach_to_Student")
+
+desc_stats <- dat %>%
+  select(all_of(model_vars)) %>%
+  psych::describe()  # Includes mean, SD, min, max, skew, etc.
+
+# View results
+print(desc_stats)
+
+# Summary of missing values
+missing_summary <- sapply(dat[, cols_of_interest], function(x) sum(is.na(x)))
+
+print(colnames(dat))
+nrow(dat)
+colSums(is.na(dat[, model_vars]))
+
+
+
+sum(complete.cases(dat[, model_vars]))
+
+dat <- dat %>%
+  mutate(
+    TOTAL_ENR_c = TOTAL_ENR - mean(TOTAL_ENR, na.rm = TRUE),
+    INCOMETOPOVERTYEST_c = INCOMETOPOVERTYEST - mean(INCOMETOPOVERTYEST, na.rm = TRUE)
+  )
+
+dat <- dat %>%
+  mutate(
+    `1000scaled_ENR` = TOTAL_ENR * 0.001,
+    `100scaled_poverty` = INCOMETOPOVERTYEST * 0.01
+  )
+```
+
+
+```{r Black random intercept model}
+
+BLKmodel_std_all <- lmer(
+  RI_BLK_z ~ GUA_z  + PIR_z + Teach_to_Student_z + PERBLKENR_z + Rural + Township + Suburban + ENR_z + blk_arr_z + LEO_z + Elementary + Middle + (1 | LEAID),
+  data = datBlack,
+  weights = RI_weight,
+  REML = F
+)
+summary(BLKmodel_std_all)
+
+## Removed LEO
+
+BLKmodel_std_red1 <- lmer(
+  RI_BLK_z ~ GUA_z  + PIR_z + Teach_to_Student_z + PERBLKENR_z + Rural + Township + Suburban + ENR_z + blk_arr_z + Elementary + Middle + (1 | LEAID),
+  data = datBlack,
+  weights = RI_weight,
+  REML = F
+)
+summary(BLKmodel_std_red1)
+
+## Final Model REML = T
+
+BLKmodel_std_final <- lmer(
+  RI_BLK_z ~ GUA_z  + PIR_z + Teach_to_Student_z + PERBLKENR_z + Rural + Township + Suburban + ENR_z + blk_arr_z + Elementary + Middle + (1 | LEAID),
+  data = datBlack,
+  weights = RI_weight,
+  REML = F
+)
+summary(BLKmodel_std_final)
+
+
+Blk_unstd_final <- lmer(
+  RI_BLK ~ SCH_FTESECURITY_GUA + INCOMETOPOVERTYEST + Teach_to_Student + BLACK_ARRESTS + PERBLKENR + TOTAL_ENR + Rural + Township + Suburban + Elementary + Middle + (1 | LEAID),
+  data = datBlack,
+  weights = RI_weight,
+  REML = F
+)
+summary(Blk_unstd_final)
+
+
+# Fit null model (random intercept only)
+null_blk_model <- lmer(RI_BLK ~ 1 + (1 | LEAID), 
+                       data = datBlack,
+                       weights = RI_weight,
+                       REML = F
+                       )
+summary(null_blk_model)
+
+
+# Updated function: extract total variance directly from VarCorr()
+get_total_variance <- function(model) {
+  vc <- as.data.frame(VarCorr(model))
+  total_var <- sum(vc$vcov)  # includes both random effect and residual variance
+  return(total_var)
+}
+
+# Total variances from null and full models
+total_var_null_blk <- get_total_variance(null_blk_model)
+total_var_full_blk <- get_total_variance(Blk_unstd_final)
+
+# Xu's Omega Squared
+omega_sq <- 1 - (total_var_full_blk / total_var_null_blk)
+cat("Xu's Omega Squared:", round(omega_sq, 4), "\n")
+
+## For GUA
+
+Blk_unstd_noGUA <- lmer(
+  RI_BLK ~  INCOMETOPOVERTYEST + Teach_to_Student + BLACK_ARRESTS + PERBLKENR + TOTAL_ENR + Rural + Township + Suburban + Elementary + Middle + (1 | LEAID),
+  data = datBlack,
+  weights = RI_weight,
+  REML = T
+)
+summary(Blk_unstd_noGUA)
+
+get_total_variance <- function(model) {
+  vc <- as.data.frame(VarCorr(model))
+  total_var <- sum(vc$vcov)  # includes both random effect and residual variance
+  return(total_var)
+}
+
+total_var_null_blk <- get_total_variance(Blk_unstd_noGUA)
+total_var_full_blk <- get_total_variance(Blk_unstd_final)
+
+# Xu's Omega Squared
+omega_sq <- 1 - (total_var_full_blk / total_var_null_blk)
+cat("Xu's Omega Squared:", round(omega_sq, 4), "\n")
+```
+
+```{r Black random intercept and slope model}
+
+datBlacklevel2 <- datBlack %>%
+  group_by(LEAID) %>%
+  filter(n() > 1) %>%
+  ungroup()
+
+BLKmodel_std_slope <- lmer(
+  RI_BLK_z ~ GUA_z  + PIR_z + Teach_to_Student_z + blk_arr_z  + PERBLKENR_z + Rural + Township + Suburban + ENR_z + Elementary + Middle + (GUA_z | LEAID),
+  data = datBlacklevel2,
+  weights = RI_weight,
+  control = lmerControl(optimizer = "bobyqa"),
+  REML = T
+)
+summary(BLKmodel_std_slope)
+
+Blk_unstd_final_RS <- lmer(
+  RI_BLK ~ SCH_FTESECURITY_GUA + INCOMETOPOVERTYEST + Teach_to_Student + BLACK_ARRESTS + PERBLKENR + TOTAL_ENR + Rural + Township + Suburban + Elementary + Middle + (SCH_FTESECURITY_GUA | LEAID),
+  data = datBlack,
+  weights = RI_weight,
+  control = lmerControl(optimizer = "bobyqa"),
+  REML = F
+)
+summary(Blk_unstd_final_RS)
+
+allFit(BLKmodel_std_slope)
+
+var_comp <- as.data.frame(VarCorr(BLKmodel_std_slope))
+resid_var <- attr(VarCorr(BLKmodel_std_slope), "sc")^2
+random_var <- sum(var_comp$vcov)
+
+# Predict fixed effects and calculate their variance
+pred_fixed <- predict(BLKmodel_std_slope, re.form = NA)
+var_fixed <- var(pred_fixed)
+
+# Xu's Omega Squared
+omega_sq <- var_fixed / (var_fixed + random_var + resid_var)
+
+# Output
+print(paste("Xu's Omega Squared =", round(omega_sq, 4)))
+
+## Plotting Fixed Effect's 95CI
+fixed_effects <- broom.mixed::tidy(BLKmodel_std_slope, effects = "fixed")
+
+ggplot(fixed_effects, aes(x = estimate, y = reorder(term, estimate))) +
+  geom_point() +
+  geom_errorbarh(aes(xmin = estimate - 1.96 * std.error,
+                     xmax = estimate + 1.96 * std.error), height = 0.2) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "gray50") +
+  labs(
+    title = "Fixed Effects from Mixed Model",
+    x = "Estimate (± 1.96 * SE)",
+    y = "Predictor"
+  ) +
+  theme_minimal()
+
+summary(null_model1)
+summary(Blk_unstd_final)
+summary(Blk_unstd_final_RS)
+
+
+
+
+# Filter for complete cases using all variables in your main model
+all_vars <- c(
+  "RI_BLK", "RI_weight", "SCH_FTESECURITY_GUA", "INCOMETOPOVERTYEST",
+  "Teach_to_Student", "BLACK_ARRESTS", "PERBLKENR", "TOTAL_ENR",
+  "Rural", "Township", "Suburban", "Elementary", "Middle", "LEAID"
+)
+
+datBlack_common <- datBlack[complete.cases(datBlack[, all_vars]), ]
+
+# Refit ALL models using this
+null_model <- lmer(
+  RI_BLK ~ 1 + (1 | LEAID),
+  data = datBlack_common,
+  weights = RI_weight,
+  REML = FALSE
+)
+
+
+Blk_unstd <- lmer(
+  RI_BLK ~ INCOMETOPOVERTYEST + Teach_to_Student + BLACK_ARRESTS + PERBLKENR + TOTAL_ENR + Rural + Township + Suburban + Elementary + Middle + (1 | LEAID),
+  data = datBlack_common,
+  weights = RI_weight,
+  REML = F
+)
+
+Blk_unstd_final <- lmer(
+  RI_BLK ~ SCH_FTESECURITY_GUA + INCOMETOPOVERTYEST + Teach_to_Student + BLACK_ARRESTS + PERBLKENR + TOTAL_ENR + Rural + Township + Suburban + Elementary + Middle + (1 | LEAID),
+  data = datBlack_common,
+  weights = RI_weight,
+  REML = F
+)
+
+
+Blk_unstd_final_RS <- lmer(
+  RI_BLK ~ SCH_FTESECURITY_GUA + INCOMETOPOVERTYEST + Teach_to_Student + BLACK_ARRESTS + PERBLKENR + TOTAL_ENR + Rural + Township + Suburban + Elementary + Middle + (SCH_FTESECURITY_GUA | LEAID),
+  data = datBlack,
+  weights = RI_weight,
+  control = lmerControl(optimizer = "bobyqa"),
+  REML = F
+)
+
+summary(null_model)
+summary(Blk_unstd)
+summary(Blk_unstd_final)
+summary(Blk_unstd_final_RS)
+
+Blk_unstd_final_RS <- lmer(
+  RI_BLK ~ SCH_FTESECURITY_GUA + INCOMETOPOVERTYEST + Teach_to_Student + BLACK_ARRESTS + PERBLKENR + TOTAL_ENR + Rural + Township + Suburban + Elementary + Middle + (SCH_FTESECURITY_GUA | LEAID),
+  data = datBlack,
+  control = lmerControl(optimizer = "bobyqa"),
+  REML = T
+)
+
+# Step 1: Install and load simr
+install.packages("simr")        # Run only once
+library(simr)
+
+# Step 2: Load your model
+# Assuming `Blk_unstd_final_RS` has already been fitted
+
+# Step 3: Convert the model to a simr object
+Blk_power_model <- extend(Blk_unstd_final_RS, along="LEAID", n=length(unique(datBlack$LEAID)))
+
+# Step 4: Run power analysis on a fixed effect of interest
+# Example: Testing power for SCH_FTESECURITY_GUA
+power_result <- powerSim(Blk_power_model, fixed("SCH_FTESECURITY_GUA", "t"), nsim = 100)
+
+# Step 5: View the result
+summary(power_result)
+
+
+
+# Extract variance components
+get_total_variance <- function(model) {
+  vc <- as.data.frame(VarCorr(model))
+  random_var <- sum(vc$vcov)
+  residual_var <- attr(VarCorr(model), "sc")^2
+  return(random_var + residual_var)
+}
+
+# Total variances
+total_var_null_blk <- get_total_variance(null_model)
+total_var_full_blk <- get_total_variance(Blk_unstd_final_RS)
+
+# Calculate Xu's Omega-squared
+omega_sq <- 1 - (total_var_full_blk / total_var_null_blk)
+cat("Xu's Omega Squared:", round(omega_sq, 4), "\n")
+```
+
+
+```{r Moderator Analysis}
+
+Blk_unstd_final_MOD <- lmer(
+  RI_BLK ~ SCH_FTESECURITY_GUA + INCOMETOPOVERTYEST + Teach_to_Student + BLACK_ARRESTS + PERBLKENR + TOTAL_ENR + Rural + Township + Suburban + Elementary + Middle + (SCH_FTESECURITY_GUA | LEAID),
+  data = datBlack_common,
+  weights = RI_weight,
+  control = lmerControl(optimizer = "bobyqa"),
+  REML = F
+)
+
+summary(Blk_unstd_final_MOD)
+
+```
+
+
+
+```{r Black model comparison RI v RIS}
+
+Blk_unstd_final_int <- lmer(
+  RI_BLK ~ SCH_FTESECURITY_GUA + INCOMETOPOVERTYEST + Teach_to_Student + BLACK_ARRESTS + PERBLKENR + TOTAL_ENR + Rural + Township + Suburban + Elementary + Middle + (1 | LEAID),
+  data = datBlack,
+  weights = RI_weight,
+  REML = F
+)
+
+Blk_unstd_final_slo <- lmer(
+  RI_BLK ~ SCH_FTESECURITY_GUA + INCOMETOPOVERTYEST + Teach_to_Student + BLACK_ARRESTS + PERBLKENR + TOTAL_ENR + Rural + Township + Suburban + Elementary + Middle + (SCH_FTESECURITY_GUA | LEAID),
+  data = datBlack,
+  weights = RI_weight,
+  REML = F
+)
+
+aic_int <- AIC(Blk_unstd_final_int)
+aic_slo <- AIC(Blk_unstd_final_slo)
+
+
+aic_diff <- aic_int - aic_slo
+
+cat("AIC (Random Intercept):", aic_int, "\n")
+cat("AIC (Random Slope):", aic_slo, "\n")
+cat("AIC Difference:", aic_diff, "\n")
+
+lrt <- anova(Blk_unstd_final_int, Blk_unstd_final_slo)
+lrt
+```
+
+```{r Black Slopes-as-Outcomes Model}
+
+BLKmodel_std_outcome_final <- lmer(
+  RI_BLK_z ~ GUA_z + PIR_z + FTE_z + PERBLKENR_z + Rural + Township + Suburban +
+    LEA_ENR_Resize_z + GUA_z:LEA_ENR_Resize_z + (GUA_z || LEAID),
+  data = dat,
+  REML = T
+)
+summary(BLKmodel_std_outcome_final)
+
+
+BLKmodel_unstd_outcome_final <- lmer(
+  RI_BLK ~ SCH_FTESECURITY_GUA + INCOMETOPOVERTYEST + SCH_FTETEACH_TOT + PERBLKENR + Rural + Township + Suburban + LEA_ENR_Resize + SCH_FTESECURITY_GUA:LEA_ENR_Resize +
+    (SCH_FTESECURITY_GUA || LEAID),
+  data = datBlack,
+  weights = RI_weight,
+  REML = T
+)
+summary(BLKmodel_unstd_outcome_final)
+
+
+
+
+```
+
+```{r Xu Omega}
+# Fit null model (random intercept only)
+null_blk_model <- lmer(RI_BLK ~ 1 + (1 | LEAID), data = data)
+
+# Extract variance components
+get_total_variance <- function(model) {
+  vc <- as.data.frame(VarCorr(model))
+  random_var <- sum(vc$vcov)
+  residual_var <- attr(VarCorr(model), "sc")^2
+  return(random_var + residual_var)
+}
+
+# Total variances
+total_var_null_blk <- get_total_variance(null_blk_model)
+total_var_full_blk <- get_total_variance(BLKmodel_Final)
+
+# Calculate Xu's Omega-squared
+omega_sq <- 1 - (total_var_full_blk / total_var_null_blk)
+cat("Xu's Omega Squared:", round(omega_sq, 4), "\n")
+
+```
+
+
+```{r Hispanic random intercept model}
+
+HISPmodel_std_all <- lmer(
+  RI_HISP_z ~ GUA_z  + PIR_z + Teach_to_Student_z + PERHISP_z + Rural + Township + Suburban + ENR_z + hisp_arr_z + LEO_z + Elementary + Middle + (1 | LEAID),
+  data = datHisp,
+  weights = RI_weight,
+  REML = F
+)
+summary(HISPmodel_std_all)
+
+## Removed LEO
+
+HISPmodel_std_red1 <- lmer(
+  RI_HISP_z ~ GUA_z  + PIR_z + Teach_to_Student_z + PERHISP_z + Rural + Township + Suburban + ENR_z + hisp_arr_z + Elementary + Middle + (1 | LEAID),
+  data = datHisp,
+  weights = RI_weight,
+  REML = F
+)
+summary(HISPmodel_std_red1)
+
+## Parsimonious Models
+
+HISPmodel_std_final <- lmer(
+  RI_HISP_z ~ GUA_z  + PIR_z + Teach_to_Student_z + PERHISP_z + Rural + Township + Suburban + ENR_z + hisp_arr_z + Elementary + Middle + (1 | LEAID),
+  data = datHisp,
+  weights = RI_weight,
+  REML = T
+)
+summary(HISPmodel_std_final)
+
+HISPmodel_unstd_final <- lmer(
+  RI_HISP_z ~ SCH_FTESECURITY_GUA + INCOMETOPOVERTYEST + Teach_to_Student + HISP_ARRESTS + PERHISPENR + TOTAL_ENR + Rural + Township + Suburban + Elementary + Middle + (1 | LEAID),
+  data = datHisp,
+  weights = RI_weight,
+  REML = F
+)
+summary(HISPmodel_unstd_final)
+
+
+HISPmodel_unstd_final1 <- lmer(
+  RI_HISP_z ~ SCH_FTESECURITY_GUA + SCH_FTESECURITY_LEO + INCOMETOPOVERTYEST + Teach_to_Student + HISP_ARRESTS + PERHISPENR + TOTAL_ENR + Rural + Township + Suburban + Elementary + Middle + (1 | LEAID),
+  data = datHisp,
+  weights = RI_weight,
+  REML = F
+)
+summary(HISPmodel_unstd_final1)
+
+anova(HISPmodel_unstd_final1, HISPmodel_unstd_final)
+
+## Var explained by model
+
+# Step 1: Identify all variables used across models
+vars_required <- c(
+  "RI_HISP", "RI_HISP_z", "SCH_FTESECURITY_GUA", "INCOMETOPOVERTYEST", 
+  "Teach_to_Student", "HISP_ARRESTS", "PERHISPENR", "TOTAL_ENR", 
+  "Rural", "Township", "Suburban", "Elementary", "Middle", "RI_weight", "LEAID"
+)
+
+# Step 2: Create common dataset with complete cases
+datHispanic_common <- datHisp[complete.cases(datHisp[, vars_required]), ]
+
+# Fit null model (random intercept only)
+null_hisp_model <- lmer(RI_HISP ~ 1 + (1 | LEAID), 
+                       data = datHispanic_common,
+                       weights = RI_weight,
+                       REML = F
+                       )
+summary(null_hisp_model)
+
+HISPmodel_unstd <- lmer(
+  RI_HISP ~ INCOMETOPOVERTYEST + Teach_to_Student + HISP_ARRESTS + PERHISPENR + TOTAL_ENR + Rural + Township + Suburban + Elementary + Middle + (1 | LEAID),
+  data = datHispanic_common,
+  weights = RI_weight,
+  REML = F
+)
+summary(HISPmodel_unstd)
+
+HISPmodel_unstd_final <- lmer(
+  RI_HISP ~ SCH_FTESECURITY_GUA + INCOMETOPOVERTYEST + Teach_to_Student + HISP_ARRESTS + PERHISPENR + TOTAL_ENR + Rural + Township + Suburban + Elementary + Middle + (1 | LEAID),
+  data = datHispanic_common,
+  weights = RI_weight,
+  REML = F
+)
+summary(HISPmodel_unstd_final)
+
+
+# Updated function: extract total variance directly from VarCorr()
+get_total_variance <- function(model) {
+  vc <- as.data.frame(VarCorr(model))
+  total_var <- sum(vc$vcov)  # includes both random effect and residual variance
+  return(total_var)
+}
+
+# Total variances from null and full models
+total_var_null_hisp <- get_total_variance(null_hisp_model)
+total_var_full_hisp <- get_total_variance(HISPmodel_unstd_final)
+
+# Xu's Omega Squared
+omega_sq <- 1 - (total_var_full_hisp / total_var_null_hisp)
+cat("Xu's Omega Squared:", round(omega_sq, 4), "\n")
+```
+
+```{r Hispanic random slope}
+
+datHisplevel2 <- datHisp %>%
+  group_by(LEAID) %>%
+  filter(n() > 1) %>%
+  ungroup()
+
+HISPmodel_std_rs <- lmer(
+  RI_HISP_z ~ GUA_z  + PIR_z + Teach_to_Student_z + PERHISP_z + Rural + Township + Suburban + ENR_z + hisp_arr_z + Elementary + Middle + (GUA_z  | LEAID),
+  data = datHisplevel2,
+  weights = RI_weight,
+  control = lmerControl(optimizer = "bobyqa"),
+  REML = T
+)
+summary(HISPmodel_std_rs)
+
+HISPmodel_unstd_rs <- lmer(
+  RI_HISP_z ~ SCH_FTESECURITY_GUA + INCOMETOPOVERTYEST + Teach_to_Student + HISP_ARRESTS + PERHISPENR + TOTAL_ENR + Rural + Township + Suburban + Elementary + Middle + (SCH_FTESECURITY_GUA | LEAID),
+  data = datHisplevel2,
+  weights = RI_weight,
+  control = lmerControl(optimizer = "bobyqa"),
+  REML = T
+)
+summary(HISPmodel_unstd_rs)
+
+
+```
+
+```{r Hispanic model comparison RI v RIS}
+
+aic_int <- AIC(HISPmodel_unstd_final)
+aic_slo <- AIC(HISPmodel_unstd_rs)
+
+
+aic_diff <- aic_int - aic_slo
+
+cat("AIC (Random Intercept):", aic_int, "\n")
+cat("AIC (Random Slope):", aic_slo, "\n")
+cat("AIC Difference:", aic_diff, "\n")
+
+lrt <- anova(HISPmodel_unstd_final, HISPmodel_unstd_rs)
+lrt
+
+
+
+# Calculate variance of FTE Security Guards in datBlack and datHisp
+var_black <- var(datBlack$SCH_FTESECURITY_GUA, na.rm = TRUE)
+var_hisp  <- var(datHisp$SCH_FTESECURITY_GUA, na.rm = TRUE)
+
+# Print the results
+cat("Variance of FTE Security Guards in datBlack:", round(var_black, 5), "\n")
+cat("Variance of FTE Security Guards in datHisp:", round(var_hisp, 5), "\n")
+
+# Optional: Standard deviations
+cat("Standard Deviation in datBlack:", round(sqrt(var_black), 5), "\n")
+cat("Standard Deviation in datHisp:", round(sqrt(var_hisp), 5), "\n")
+
+```
+
+
+```{r White}
+
+# Load required packages
+library(dplyr)
+
+# Step 1: Identify all variables used in the model
+model_vars <- c(
+  "RI_WHT",
+  "SCH_FTESECURITY_GUA",
+  "INCOMETOPOVERTYEST",
+  "Teach_to_Student",
+  "WHITE_ARRESTS",  
+  "PERWHTENR",     
+  "TOTAL_ENR",
+  "Rural",
+  "Township",
+  "Suburban",
+  "Elementary",
+  "Middle",
+  "LEAID"
+)
+
+# Step 2: Filter to complete cases
+datWhite_common <- datWhite %>%
+  select(all_of(model_vars)) %>%
+  filter(if_all(everything(), ~ !is.na(.)))
+
+# Step 3: Identify districts with 2+ campuses
+multi_school_LEAs <- datWhite_common %>%
+  group_by(LEAID) %>%
+  filter(n() >= 2) %>%
+  ungroup()
+
+# Step 4: Final cleaned dataset
+datWhite_common <- datWhite %>%
+  semi_join(multi_school_LEAs, by = "LEAID") %>%
+  filter(if_all(all_of(model_vars), ~ !is.na(.)))
+
+# Optional: check number of rows and districts
+cat("Final sample size (datWhite_common):", nrow(datWhite_common), "\n")
+cat("Number of unique districts:", n_distinct(datWhite_common$LEAID), "\n")
+
+
+null_model_Wht <- lmer(
+  RI_WHT ~ 1 + (1 | LEAID),
+  data = datWhite_common,
+  weights = RI_weight,
+  REML = FALSE
+)
+
+
+Wht_unstd <- lmer(
+  RI_WHT ~ INCOMETOPOVERTYEST + Teach_to_Student + WHITE_ARRESTS + PERWHTENR + TOTAL_ENR + Rural + Township + Suburban + Elementary + Middle + (1 | LEAID),
+  data = datWhite_common,
+  weights = RI_weight,
+  REML = F
+)
+
+Wht_unstd_final <- lmer(
+  RI_WHT ~ SCH_FTESECURITY_GUA + INCOMETOPOVERTYEST + Teach_to_Student + WHITE_ARRESTS + PERWHTENR + TOTAL_ENR + Rural + Township + Suburban + Elementary + Middle + (1 | LEAID),
+  data = datWhite_common,
+  weights = RI_weight,
+  REML = F
+)
+
+
+Wht_unstd_final_RS <- lmer(
+  RI_WHT ~ SCH_FTESECURITY_GUA + INCOMETOPOVERTYEST + Teach_to_Student + WHITE_ARRESTS + PERWHTENR + TOTAL_ENR + Rural + Township + Suburban + Elementary + Middle + (SCH_FTESECURITY_GUA | LEAID),
+  data = datWhite_common,
+  weights = RI_weight,
+  control = lmerControl(optimizer = "bobyqa"),
+  REML = F
+)
+
+summary(null_model_Wht)
+summary(Wht_unstd)
+summary(Wht_unstd_final)
+summary(Wht_unstd_final_RS)
+
+
+
+
+```
+
+```{r rsquare calculations}
+# Load necessary libraries
+library(performance)
+
+# Null model (intercept-only) for comparison
+null_HISP <- lmer(RI_HISP ~ (1 | LEAID), data = data_filtered, REML = FALSE)
+null_BLK <- lmer(RI_BLK ~ (1 | LEAID), data = data_filtered, REML = FALSE)
+null_WHT <- lmer(RI_WHT ~ (1 | LEAID), data = data_filtered, REML = FALSE)
+
+# Compute R² for each final model
+r2_hisp <- r2_nakagawa(HISPmodel_Final, null_HISP)
+r2_blk <- r2_nakagawa(BLKmodel_Final, null_BLK)
+r2_wht <- r2_nakagawa(WHTmodel_Final, null_WHT)
+
+# Print results
+print(r2_hisp)
+print(r2_blk)
+print(r2_wht)
+```
+
+```{r distributions}
+
+# Load necessary libraries
+library(ggplot2)
+library(dplyr)
+
+# Summarize the distribution
+summary(data_filtered$SCH_FTESECURITY_GUA)
+
+# Count unique values
+table(data_filtered$SCH_FTESECURITY_GUA)
+
+# Create a histogram
+ggplot(data_filtered, aes(x = SCH_FTESECURITY_GUA)) +
+  geom_histogram(binwidth = 1, fill = "steelblue", color = "black") +
+  labs(title = "Distribution of Security Guards per School",
+       x = "Number of Security Guards",
+       y = "Count of Schools") +
+  theme_minimal()
+
+
+# Summarize the distribution
+summary(data_filtered$SCH_FTESECURITY_LEO)
+
+# Count unique values
+table(data_filtered$SCH_FTESECURITY_LEO)
+
+# Create a histogram
+ggplot(data_filtered, aes(x = SCH_FTESECURITY_LEO)) +
+  geom_histogram(binwidth = 1, fill = "steelblue", color = "black") +
+  labs(title = "Distribution of Police Officers per School",
+       x = "Number of Police Officers",
+       y = "Count of Schools") +
+  theme_minimal()
+```
+
+```{r raincloud}
+
+# Load libraries
+load.lib <- c("reshape2", "scales", "ggplot2", "dplyr", "plyr", "data.table")
+install.lib <- load.lib[!load.lib %in% installed.packages()]
+for (lib in install.lib) install.packages(lib, dependencies = TRUE)
+sapply(load.lib, require, character = TRUE)
+
+# Load tidyverse functions
+library(rlang)
+
+# Utility operator
+"%||%" <- function(a, b) {
+  if (!is.null(a)) a else b
+}
+
+# Fixed custom GeomFlatViolin (using dplyr::arrange)
+GeomFlatViolin <- ggproto("GeomFlatViolin", Geom,
+  setup_data = function(data, params) {
+    data$width <- data$width %||% params$width %||% (resolution(data$x, FALSE) * 0.9)
+    data %>%
+      group_by(group) %>%
+      mutate(
+        ymin = min(y),
+        ymax = max(y),
+        xmin = x,
+        xmax = x + width / 2
+      )
+  },
+  draw_group = function(data, panel_scales, coord) {
+    data <- transform(data, xminv = x, xmaxv = x + violinwidth * (xmax - x))
+    newdata <- rbind(
+      dplyr::arrange(transform(data, x = xminv), y),
+      dplyr::arrange(transform(data, x = xmaxv), -y)
+    )
+    newdata <- rbind(newdata, newdata[1, ])
+    ggplot2:::ggname("geom_flat_violin", GeomPolygon$draw_panel(newdata, panel_scales, coord))
+  },
+  draw_key = draw_key_polygon,
+  default_aes = aes(weight = 1, colour = "grey20", fill = "white", linewidth = 0.5, alpha = NA, linetype = "solid"),
+  required_aes = c("x", "y")
+)
+
+# Flat violin wrapper
+geom_flat_violin <- function(mapping = NULL, data = NULL, stat = "ydensity",
+                             position = "dodge", trim = TRUE, scale = "area",
+                             show.legend = NA, inherit.aes = TRUE, ...) {
+  layer(
+    data = data,
+    mapping = mapping,
+    stat = stat,
+    geom = GeomFlatViolin,
+    position = position,
+    show.legend = show.legend,
+    inherit.aes = inherit.aes,
+    params = list(trim = trim, scale = scale, ...)
+  )
+}
+
+# Custom plot theme
+raincloud_theme <- theme(
+  text = element_text(size = 10),
+  axis.title.x = element_text(size = 16),
+  axis.title.y = element_text(size = 16),
+  axis.text = element_text(size = 14),
+  axis.text.x = element_text(angle = 45, vjust = 0.5),
+  legend.title = element_text(size = 16),
+  legend.text = element_text(size = 16),
+  legend.position = "none",
+  plot.title = element_text(lineheight = .8, face = "bold", size = 16),
+  panel.border = element_blank(),
+  panel.grid.minor = element_blank(),
+  panel.grid.major = element_blank(),
+  axis.line.x = element_line(colour = 'black', linewidth = 0.5),
+  axis.line.y = element_line(colour = 'black', linewidth = 0.5)
+)
+
+# Vars to plot
+vars_to_plot <- c("RI_BLK", "RI_HISP", "PERHISPENR", "SCH_FTESECURITY_GUA", "INCOMETOPOVERTYEST", "Teach_to_Student", "PERBLKENR")
+
+# Loop to generate raincloud plots
+for (var in vars_to_plot) {
+  p <- ggplot(dat, aes(x = "All", y = !!sym(var))) +
+    geom_flat_violin(fill = "#00853E", position = position_nudge(x = .2, y = 0), alpha = .8) +
+    geom_point(aes(y = !!sym(var)), colour = "#31657A", shape = 19, position = position_jitter(width = .1), size = 1.5, alpha = 0.1) +
+    geom_boxplot(width = .1, outlier.shape = NA, alpha = .3) +
+    expand_limits(x = 1.5) +
+    coord_flip() +
+    labs(x = NULL, y = var, title = paste("Distribution of", var)) +
+    theme_bw() +
+    raincloud_theme
+  
+  print(p)
+}
+
+
+```
